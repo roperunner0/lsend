@@ -177,6 +177,7 @@ void Client::handle_line(const std::string& line) {
         alias_ = ev["alias"].str();
         ip_ = ev["ip"].str();
         download_dir_ = ev["download_dir"].str();
+        default_download_dir_ = ev["default_download_dir"].str(download_dir_);
         auto_accept_ = ev["auto_accept"].boolean();
         apply_devices(ev["devices"]);
     } else if (type == "devices") {
@@ -239,6 +240,30 @@ void Client::answer(int id, bool accept) {
 
 void Client::set_auto_accept(bool enabled) {
     write_line(std::string("{\"cmd\":\"set\",\"auto_accept\":") + (enabled ? "true" : "false") + "}");
+}
+
+void Client::set_download_dir(const std::string& dir) {
+    write_line("{\"cmd\":\"set\",\"download_dir\":" + (dir.empty() ? std::string("null") : json::quote(dir)) + "}");
+}
+
+void Client::net_status() {
+    write_line("{\"cmd\":\"net_status\"}");
+}
+
+void Client::wifi_scan() {
+    write_line("{\"cmd\":\"wifi_scan\"}");
+}
+
+void Client::wifi_connect(const std::string& ssid, const std::string& password) {
+    std::string line = "{\"cmd\":\"wifi_connect\",\"ssid\":" + json::quote(ssid);
+    if (!password.empty()) {
+        line += ",\"password\":" + json::quote(password);
+    }
+    write_line(line + "}");
+}
+
+void Client::hotspot(bool on) {
+    write_line(std::string("{\"cmd\":\"hotspot\",\"on\":") + (on ? "true" : "false") + "}");
 }
 
 } // namespace lsend

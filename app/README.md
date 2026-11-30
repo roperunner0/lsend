@@ -34,15 +34,28 @@ The package installs:
 | `/usr/share/APPLaunch/share/images/lsend*.png` | launcher icon |
 | `/etc/lsend-app.conf` | theme (`dark_mode=yes/no`) |
 
+**Network tab.** Shows the current connection and nearby Wi-Fi. Saved networks join with one
+key. The hotspot turns the Zero into its own Wi-Fi network (the SSID and password are shown on
+screen) so your phone can connect with no router; Wi-Fi disconnects while it's on. Wi-Fi control
+uses NetworkManager. If you get "Not allowed to change Wi-Fi", run
+`sudo usermod -aG netdev $USER` and reboot.
+
+**Save to tab.** Pick where incoming files go. The choice lasts until you close the app, then
+resets to `~/Downloads/LocalSend`. The current folder is shown on the Devices tab.
+
 The app starts `lsend daemon` in the background on first launch. The daemon keeps running after
 you close the app, so the Zero stays visible to your phone. While the app is closed, incoming
 transfers are declined unless **Quick save** is on.
 
 ## Keys
 
+Switch tabs with **1** / **2** / **3** or **Tab**.
+
 | Screen | Keys |
 | --- | --- |
-| Devices | Up/Down (or `;` `.`) select, **Enter** pick a file, **T** send text, **R** rescan, **S** quick save on/off, hold **Esc** to exit |
+| 1 Devices | Up/Down (or `;` `.`) select, **Enter** pick a file, **T** send text, **R** rescan, **S** quick save on/off, hold **Esc** to exit |
+| 2 Network | Up/Down select, **Enter** join (asks for a password if needed), **R** rescan, **H** hotspot on/off |
+| 3 Save to | Up/Down select, **Enter** open folder / **Use this folder**, **Bksp** up, **S** save here, **D** back to default |
 | Files | Up/Down select, **Enter** send file / open folder, **Bksp** or `,` parent folder, **A** send this whole folder, **H** show hidden, **Esc** back |
 | Text | type, **Enter** send, **Esc** cancel |
 | Incoming | **Y** accept, **N** decline |
