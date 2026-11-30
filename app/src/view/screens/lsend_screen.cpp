@@ -8,6 +8,7 @@
 #include "asset_manager.h"
 #include "bindings.h"
 #include "theme.h"
+#include "ui_const.h"
 
 #include <algorithm>
 #include <cctype>
@@ -39,6 +40,18 @@ constexpr int kContentHeight = view::kScreenHeight - view::kTitleBarHeight - vie
 constexpr int kRowHeight = 24;
 constexpr int kInfoHeight = 20;
 constexpr int kMaxFileRows = 250;
+constexpr int kTabHeight = 20;
+constexpr int kPanelHeight = kContentHeight - kTabHeight;
+constexpr int kLineHeight = 18;
+constexpr uint32_t kScanRefreshMs = 20000;
+
+bool is_tab_key(uint32_t k) { return k == LV_KEY_NEXT || k == '\t'; }
+
+const char* wifi_icon(int signal) {
+    if (signal >= 67) return view::ICON_WIFI_HIGH;
+    if (signal >= 34) return view::ICON_WIFI_MEDIUM;
+    return view::ICON_WIFI_LOW;
+}
 
 bool is_up(uint32_t k) { return k == LV_KEY_UP || k == ';'; }
 bool is_down(uint32_t k) { return k == LV_KEY_DOWN || k == '.'; }
@@ -107,6 +120,9 @@ const char* fallback_icon(const char* icon) {
     if (icon == kIconMusic) return LV_SYMBOL_AUDIO;
     if (icon == kIconFilm) return LV_SYMBOL_VIDEO;
     if (icon == kIconTray) return LV_SYMBOL_DOWNLOAD;
+    if (icon == view::ICON_WIFI_HIGH || icon == view::ICON_WIFI_MEDIUM || icon == view::ICON_WIFI_LOW) {
+        return LV_SYMBOL_WIFI;
+    }
     if (icon == kIconChat) return LV_SYMBOL_ENVELOPE;
     if (icon == kIconMobile || icon == kIconTablet) return LV_SYMBOL_CALL;
     if (icon == kIconDesktop || icon == kIconLaptop || icon == kIconTerminal ||
@@ -230,43 +246,106 @@ lv_obj_t* LsendScreen::make_row(lv_obj_t* parent, const char* icon, const std::s
     return row;
 }
 
+lv_obj_t* LsendScreen::make_panel_line(lv_obj_t* parent) {
+    auto* label = lv_label_create(parent);
+    lv_obj_set_width(label, view::kScreenWidth - 16);
+    lv_label_set_recolor(label, true);
+    lv_obj_set_style_text_font(label, font12_, 0);
+    one_line(label, font12_);
+    lv_obj_set_style_text_opa(label, LV_OPA_80, 0);
+    lv_obj_align(label, LV_ALIGN_TOP_LEFT, 8, 1);
+    return label;
+}
+
+lv_obj_t* LsendScreen::make_list(lv_obj_t* parent, int y, int h) {
+    auto* list = lv_obj_create(parent);
+    lv_obj_remove_style_all(list);
+    lv_obj_set_size(list, LV_PCT(100), h);
+    lv_obj_align(list, LV_ALIGN_TOP_MID, 0, y);
+    lv_obj_set_flex_flow(list, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_style_pad_hor(list, 4, 0);
+    lv_obj_set_style_pad_row(list, 2, 0);
+    lv_obj_set_scrollbar_mode(list, LV_SCROLLBAR_MODE_OFF);
+    return list;
+}
+
 void LsendScreen::build_home(lv_obj_t* content) {
-    const auto colors = view::palette(view_model().is_dark_mode());
     home_box_ = plain_box(content);
     lv_obj_set_size(home_box_, LV_PCT(100), kContentHeight);
+    build_tabs(home_box_);
 
-    auto* info = plain_box(home_box_);
-    lv_obj_set_size(info, LV_PCT(100), kInfoHeight);
-    lv_obj_align(info, LV_ALIGN_TOP_MID, 0, 0);
+    auto make_tab_panel = [&]() {
+        auto* panel = plain_box(home_box_);
+        lv_obj_set_size(panel, LV_PCT(100), kPanelHeight);
+        lv_obj_align(panel, LV_ALIGN_TOP_MID, 0, kTabHeight);
+        return panel;
+    };
+    dev_panel_ = make_tab_panel();
+    net_panel_ = make_tab_panel();
+    save_panel_ = make_tab_panel();
 
-    info_label_ = lv_label_create(info);
+    // Devices: "Save to: ..."  |  Quick save, then the device list
+    const auto colors = view::palette(view_model().is_dark_mode());
+    info_label_ = make_panel_line(dev_panel_);
     lv_obj_set_width(info_label_, 200);
-    lv_obj_set_style_text_font(info_label_, font12_, 0);
-    one_line(info_label_, font12_);
-    lv_obj_set_style_text_opa(info_label_, LV_OPA_80, 0);
-    lv_obj_align(info_label_, LV_ALIGN_LEFT_MID, 8, 0);
-
-    quick_label_ = lv_label_create(info);
+    quick_label_ = lv_label_create(dev_panel_);
     lv_label_set_recolor(quick_label_, true);
     lv_obj_set_style_text_font(quick_label_, font12_, 0);
-    lv_obj_align(quick_label_, LV_ALIGN_RIGHT_MID, -8, 0);
+    lv_obj_align(quick_label_, LV_ALIGN_TOP_RIGHT, -8, 1);
+    device_list_ = make_list(dev_panel_, kLineHeight, kPanelHeight - kLineHeight);
 
-    device_list_ = lv_obj_create(home_box_);
-    lv_obj_remove_style_all(device_list_);
-    lv_obj_set_size(device_list_, LV_PCT(100), kContentHeight - kInfoHeight);
-    lv_obj_align(device_list_, LV_ALIGN_TOP_MID, 0, kInfoHeight);
-    lv_obj_set_flex_flow(device_list_, LV_FLEX_FLOW_COLUMN);
-    lv_obj_set_style_pad_hor(device_list_, 4, 0);
-    lv_obj_set_style_pad_row(device_list_, 2, 0);
-    lv_obj_set_scrollbar_mode(device_list_, LV_SCROLLBAR_MODE_OFF);
-
-    empty_label_ = lv_label_create(home_box_);
+    empty_label_ = lv_label_create(dev_panel_);
     lv_label_set_long_mode(empty_label_, LV_LABEL_LONG_WRAP);
     lv_obj_set_width(empty_label_, 280);
     lv_obj_set_style_text_align(empty_label_, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_set_style_text_font(empty_label_, font14_, 0);
     lv_obj_set_style_text_color(empty_label_, colors.text, 0);
-    lv_obj_align(empty_label_, LV_ALIGN_CENTER, 0, kInfoHeight / 2);
+    lv_obj_align(empty_label_, LV_ALIGN_CENTER, 0, kLineHeight / 2);
+
+    build_network(net_panel_);
+    build_save(save_panel_);
+}
+
+void LsendScreen::build_tabs(lv_obj_t* parent) {
+    auto* row = plain_box(parent);
+    lv_obj_set_size(row, LV_PCT(100), kTabHeight);
+    lv_obj_align(row, LV_ALIGN_TOP_MID, 0, 0);
+    lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(row, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_left(row, 4, 0);
+    lv_obj_set_style_pad_column(row, 3, 0);
+    static const char* names[] = {"1 Devices", "2 Network", "3 Save to"};
+    for (int i = 0; i < 3; ++i) {
+        auto* tab = lv_label_create(row);
+        lv_label_set_text(tab, names[i]);
+        lv_obj_set_style_text_font(tab, font12_, 0);
+        lv_obj_set_style_pad_hor(tab, 6, 0);
+        lv_obj_set_style_pad_ver(tab, 1, 0);
+        lv_obj_set_style_radius(tab, 5, 0);
+        tab_labels_[i] = tab;
+    }
+    tab_ip_label_ = lv_label_create(parent);
+    lv_obj_set_style_text_font(tab_ip_label_, font12_, 0);
+    lv_obj_set_style_text_opa(tab_ip_label_, LV_OPA_70, 0);
+    lv_obj_align(tab_ip_label_, LV_ALIGN_TOP_RIGHT, -8, 2);
+}
+
+void LsendScreen::build_network(lv_obj_t* parent) {
+    const auto colors = view::palette(view_model().is_dark_mode());
+    net_status_label_ = make_panel_line(parent);
+    net_list_ = make_list(parent, kLineHeight, kPanelHeight - kLineHeight);
+    net_empty_label_ = lv_label_create(parent);
+    lv_label_set_long_mode(net_empty_label_, LV_LABEL_LONG_WRAP);
+    lv_obj_set_width(net_empty_label_, 280);
+    lv_obj_set_style_text_align(net_empty_label_, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_style_text_font(net_empty_label_, font14_, 0);
+    lv_obj_set_style_text_color(net_empty_label_, colors.text, 0);
+    lv_obj_align(net_empty_label_, LV_ALIGN_CENTER, 0, kLineHeight / 2);
+}
+
+void LsendScreen::build_save(lv_obj_t* parent) {
+    save_label_ = make_panel_line(parent);
+    save_list_ = make_list(parent, kLineHeight, kPanelHeight - kLineHeight);
 }
 
 void LsendScreen::build_files(lv_obj_t* content) {
@@ -405,14 +484,22 @@ void LsendScreen::set_mode(Mode mode) {
     mode_ = mode;
     set_hidden(home_box_, mode != Mode::Home);
     set_hidden(files_box_, mode != Mode::Files);
-    set_hidden(text_box_, mode != Mode::Text);
+    set_hidden(text_box_, mode != Mode::Text && mode != Mode::Password);
     if (mode == Mode::Home) {
         refresh_home();
     } else if (mode == Mode::Files) {
         load_dir(cwd_);
     } else {
         lv_textarea_set_text(textarea_, "");
-        lv_label_set_text_fmt(text_title_, "Message to %s", target_.alias.c_str());
+        const bool pw = mode == Mode::Password;
+        lv_textarea_set_password_mode(textarea_, pw);
+        lv_textarea_set_one_line(textarea_, pw);
+        lv_textarea_set_placeholder_text(textarea_, pw ? "Wi-Fi password" : "Type a message...");
+        if (pw) {
+            lv_label_set_text_fmt(text_title_, "Password for %s", password_ssid_.c_str());
+        } else {
+            lv_label_set_text_fmt(text_title_, "Message to %s", target_.alias.c_str());
+        }
     }
     if (progress_box_) {
         lv_obj_move_foreground(progress_box_);
@@ -427,8 +514,13 @@ void LsendScreen::update_hints() {
     }
     switch (mode_) {
         case Mode::Home:
-            if (client_.devices().empty()) {
-                bar->set_hints({{"R", "scan"}, {"S", "quick save"}, {"Esc", "hold to exit"}});
+            if (tab_ == Tab::Network) {
+                bar->set_hints({{"Enter", "join"}, {"R", "rescan"},
+                                {"H", net_state_ == "hotspot" ? "hotspot off" : "hotspot on"}, {"Tab", "next"}});
+            } else if (tab_ == Tab::SaveTo) {
+                bar->set_hints({{"Enter", "open/use"}, {"Bksp", "up"}, {"S", "save here"}, {"D", "default"}});
+            } else if (client_.devices().empty()) {
+                bar->set_hints({{"R", "scan"}, {"S", "quick save"}, {"Tab", "next"}, {"Esc", "hold to exit"}});
             } else {
                 bar->set_hints({{"Enter", "file"}, {"T", "text"}, {"R", "scan"}, {"S", "quick save"}});
             }
@@ -438,6 +530,9 @@ void LsendScreen::update_hints() {
             break;
         case Mode::Text:
             bar->set_hints({{"Enter", "send"}, {"Esc", "cancel"}});
+            break;
+        case Mode::Password:
+            bar->set_hints({{"Enter", "connect"}, {"Esc", "cancel"}});
             break;
     }
 }
@@ -462,13 +557,69 @@ void LsendScreen::refresh_home() {
     if (!home_box_) {
         return;
     }
+    refresh_tabs();
+    set_hidden(dev_panel_, tab_ != Tab::Devices);
+    set_hidden(net_panel_, tab_ != Tab::Network);
+    set_hidden(save_panel_, tab_ != Tab::SaveTo);
+    if (tab_ == Tab::Devices) {
+        refresh_devices();
+    } else if (tab_ == Tab::Network) {
+        refresh_network();
+    } else {
+        refresh_save();
+    }
+    update_hints();
+}
+
+void LsendScreen::set_tab(Tab tab) {
+    tab_ = tab;
+    if (tab == Tab::Network) {
+        client_.net_status();
+        if (!scanning_ && (networks_.empty() || lv_tick_elaps(last_scan_ms_) > kScanRefreshMs)) {
+            scanning_ = true;
+            client_.wifi_scan();
+        }
+    } else if (tab == Tab::SaveTo) {
+        // Start in the current save folder if it was changed, otherwise in home,
+        // where Documents / Downloads / Pictures live.
+        const std::string& dir = client_.download_dir();
+        const bool is_default = dir.empty() || dir == client_.default_download_dir();
+        load_save_dir(is_default ? home_dir() : std::filesystem::path(dir));
+    }
+    refresh_home();
+}
+
+void LsendScreen::refresh_tabs() {
+    const auto colors = view::palette(view_model().is_dark_mode());
+    for (int i = 0; i < 3; ++i) {
+        const bool sel = static_cast<int>(tab_) == i;
+        lv_obj_set_style_bg_opa(tab_labels_[i], sel ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
+        lv_obj_set_style_bg_color(tab_labels_[i], colors.primary, 0);
+        lv_obj_set_style_text_color(tab_labels_[i], sel ? colors.background : colors.text, 0);
+        lv_obj_set_style_text_opa(tab_labels_[i], sel ? LV_OPA_COVER : LV_OPA_70, 0);
+    }
+    if (client_.link_state() != lsend::LinkState::Connected) {
+        lv_label_set_text(tab_ip_label_, "offline");
+    } else if (net_state_ == "offline" || client_.ip().empty() || client_.ip().rfind("127.", 0) == 0) {
+        lv_label_set_text(tab_ip_label_, "no network");
+    } else {
+        lv_label_set_text(tab_ip_label_, client_.ip().c_str());
+    }
+}
+
+void LsendScreen::refresh_devices() {
     const auto link = client_.link_state();
+    const auto colors = view::palette(view_model().is_dark_mode());
     if (link == lsend::LinkState::Connected) {
-        lv_label_set_text_fmt(info_label_, "%s  |  %s", client_.alias().c_str(), client_.ip().c_str());
+        std::string dir = client_.download_dir();
+        const std::string home = home_dir().string();
+        if (!home.empty() && home != "/" && dir.rfind(home, 0) == 0) {
+            dir = "~" + dir.substr(home.size());
+        }
+        lv_label_set_text_fmt(info_label_, "Save to: %s", tail(dir, 26).c_str());
     } else {
         lv_label_set_text(info_label_, "LocalSend service offline");
     }
-    const auto colors = view::palette(view_model().is_dark_mode());
     char quick[64];
     std::snprintf(quick, sizeof(quick), "Quick save #%06X %s#",
                   lv_color_to_u32(client_.auto_accept() ? colors.success : colors.text_disabled) & 0xFFFFFF,
@@ -497,6 +648,8 @@ void LsendScreen::refresh_home() {
         empty = "Can't start the lsend service.\nIs lsend installed? (sh install.sh)";
     } else if (link != lsend::LinkState::Connected) {
         empty = "Starting LocalSend service...";
+    } else if (devices.empty() && net_state_ == "offline") {
+        empty = "No network.\nPress 2 to join Wi-Fi or start a hotspot";
     } else if (devices.empty()) {
         empty = "Looking for devices...\nOpen LocalSend on your phone";
     }
@@ -504,10 +657,102 @@ void LsendScreen::refresh_home() {
     if (empty) {
         lv_label_set_text(empty_label_, empty);
     }
-    update_hints();
 }
 
-void LsendScreen::load_dir(const std::filesystem::path& dir, const std::string& select_name) {
+void LsendScreen::refresh_network() {
+    const auto colors = view::palette(view_model().is_dark_mode());
+    const uint32_t accent = lv_color_to_u32(colors.primary) & 0xFFFFFF;
+    char line[200];
+    if (net_busy_) {
+        std::snprintf(line, sizeof(line), "Working...");
+    } else if (net_state_ == "wifi") {
+        std::snprintf(line, sizeof(line), "#%06X Wi-Fi# %s   %s", accent, net_ssid_.c_str(), net_ip_.c_str());
+    } else if (net_state_ == "hotspot") {
+        std::snprintf(line, sizeof(line), "#%06X Hotspot# %s  pw: %s", accent, net_ssid_.c_str(),
+                      net_password_.c_str());
+    } else if (net_state_ == "connecting") {
+        std::snprintf(line, sizeof(line), "Connecting...");
+    } else if (net_state_ == "offline") {
+        std::snprintf(line, sizeof(line), "Not connected. Pick a network or press H");
+    } else if (net_state_ == "unavailable") {
+        std::snprintf(line, sizeof(line), "%s", net_error_.empty() ? "Wi-Fi unavailable" : net_error_.c_str());
+    } else {
+        std::snprintf(line, sizeof(line), "Checking network...");
+    }
+    lv_label_set_text(net_status_label_, line);
+
+    lv_obj_clean(net_list_);
+    net_rows_.clear();
+    for (const auto& n : networks_) {
+        std::string right = n.in_use ? "connected" : n.saved ? "saved" : n.secure ? "locked" : "open";
+        net_rows_.push_back(make_row(net_list_, wifi_icon(n.signal), n.ssid, right));
+    }
+    net_sel_ = networks_.empty() ? 0 : std::min(net_sel_, static_cast<int>(networks_.size()) - 1);
+    select_row(net_rows_, net_sel_);
+
+    const char* empty = nullptr;
+    if (networks_.empty()) {
+        if (net_state_ == "hotspot") {
+            empty = "Hotspot is on.\nJoin it from your phone, then open LocalSend";
+        } else if (scanning_) {
+            empty = "Scanning for Wi-Fi...";
+        } else if (net_state_ == "unavailable") {
+            empty = "";
+        } else {
+            empty = "No networks found. Press R to rescan";
+        }
+    }
+    set_hidden(net_empty_label_, empty == nullptr);
+    if (empty) {
+        lv_label_set_text(net_empty_label_, empty);
+    }
+}
+
+void LsendScreen::refresh_save() {
+    const auto colors = view::palette(view_model().is_dark_mode());
+    std::string dir = client_.download_dir();
+    const std::string home = home_dir().string();
+    if (!home.empty() && home != "/" && dir.rfind(home, 0) == 0) {
+        dir = "~" + dir.substr(home.size());
+    }
+    lv_label_set_text_fmt(save_label_, "#%06X Saving to:# %s",
+                          lv_color_to_u32(colors.primary) & 0xFFFFFF, tail(dir, 36).c_str());
+
+    lv_obj_clean(save_list_);
+    save_rows_.clear();
+    std::string here = save_cwd_.filename().string();
+    if (here.empty()) here = save_cwd_.string();
+    save_rows_.push_back(make_row(save_list_, kIconTray, "Use this folder", here));
+    for (const auto& e : save_entries_) {
+        save_rows_.push_back(make_row(save_list_, kIconFolder, e.name, ""));
+    }
+    save_sel_ = std::min(save_sel_, static_cast<int>(save_rows_.size()) - 1);
+    select_row(save_rows_, std::max(save_sel_, 0));
+}
+
+void LsendScreen::load_save_dir(const std::filesystem::path& dir, const std::string& select_name) {
+    bool ok = true;
+    auto list = list_dir(dir, true, ok);
+    if (!ok && save_loaded_) {
+        toast("Can't open folder", view::widgets::ToastTone::Error);
+        return;
+    }
+    save_loaded_ = true;
+    save_cwd_ = dir;
+    save_entries_ = std::move(list);
+    save_sel_ = 0;
+    for (size_t i = 0; i < save_entries_.size(); ++i) {
+        if (save_entries_[i].name == select_name) {
+            save_sel_ = static_cast<int>(i) + 1;  // +1: "Use this folder" row
+        }
+    }
+    if (tab_ == Tab::SaveTo && mode_ == Mode::Home) {
+        refresh_save();
+    }
+}
+
+std::vector<LsendScreen::Entry> LsendScreen::list_dir(const std::filesystem::path& dir, bool dirs_only,
+                                                     bool& ok) const {
     std::error_code ec;
     std::vector<Entry> list;
     for (auto it = std::filesystem::directory_iterator(dir, std::filesystem::directory_options::skip_permission_denied, ec);
@@ -520,16 +765,16 @@ void LsendScreen::load_dir(const std::filesystem::path& dir, const std::string& 
         e.name = name;
         std::error_code ec2;
         e.is_dir = it->is_directory(ec2);
+        if (dirs_only && !e.is_dir) {
+            continue;
+        }
         if (!e.is_dir) {
             e.size = it->file_size(ec2);
             if (ec2) e.size = 0;
         }
         list.push_back(std::move(e));
     }
-    if (ec && list.empty() && dir != cwd_) {
-        toast("Can't open folder", view::widgets::ToastTone::Error);
-        return;
-    }
+    ok = !(ec && list.empty());
     std::sort(list.begin(), list.end(), [](const Entry& a, const Entry& b) {
         if (a.is_dir != b.is_dir) return a.is_dir;
         std::string la = a.name, lb = b.name;
@@ -537,6 +782,16 @@ void LsendScreen::load_dir(const std::filesystem::path& dir, const std::string& 
         for (auto& c : lb) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
         return la < lb;
     });
+    return list;
+}
+
+void LsendScreen::load_dir(const std::filesystem::path& dir, const std::string& select_name) {
+    bool ok = true;
+    auto list = list_dir(dir, false, ok);
+    if (!ok && dir != cwd_) {
+        toast("Can't open folder", view::widgets::ToastTone::Error);
+        return;
+    }
     cwd_ = dir;
     entries_ = std::move(list);
     file_sel_ = 0;
@@ -575,12 +830,64 @@ void LsendScreen::render_files() {
 void LsendScreen::on_event(const json::Value& ev) {
     const std::string type = ev["type"].str();
     if (type == "state" || type == "devices" || type == "connected" || type == "disconnected") {
+        if (type == "connected") {
+            client_.net_status();
+        }
         if (mode_ == Mode::Home) {
             refresh_home();
         }
         if (type == "disconnected") {
             hide_progress();
             hide_incoming();
+        }
+    } else if (type == "net") {
+        net_state_ = ev["state"].str("unknown");
+        net_ssid_ = ev["ssid"].str();
+        net_ip_ = ev["ip"].str();
+        net_password_ = ev["password"].str();
+        net_error_ = ev["error"].str();
+        if (mode_ == Mode::Home) {
+            refresh_home();
+        }
+    } else if (type == "wifi_list") {
+        scanning_ = false;
+        last_scan_ms_ = lv_tick_get();
+        const std::string selected =
+            net_sel_ < static_cast<int>(networks_.size()) ? networks_[static_cast<size_t>(net_sel_)].ssid : "";
+        networks_.clear();
+        const auto& list = ev["networks"];
+        for (size_t i = 0; i < list.size(); ++i) {
+            WifiNet n;
+            n.ssid = list[i]["ssid"].str();
+            n.signal = static_cast<int>(list[i]["signal"].integer());
+            n.secure = list[i]["secure"].boolean();
+            n.in_use = list[i]["in_use"].boolean();
+            n.saved = list[i]["saved"].boolean();
+            if (n.ssid == selected) net_sel_ = static_cast<int>(networks_.size());
+            networks_.push_back(std::move(n));
+        }
+        if (!ev["error"].str().empty()) {
+            toast(ev["error"].str(), view::widgets::ToastTone::Error, 3500);
+        }
+        if (mode_ == Mode::Home && tab_ == Tab::Network) {
+            refresh_network();
+        }
+    } else if (type == "net_result") {
+        net_busy_ = false;
+        const bool ok = ev["ok"].boolean();
+        if (!ok && ev["need_password"].boolean() && !ev["ssid"].str().empty()) {
+            toast("Enter the Wi-Fi password", view::widgets::ToastTone::Warning, 2500);
+            open_password(ev["ssid"].str());
+        } else {
+            toast(ev["msg"].str(), ok ? view::widgets::ToastTone::Success : view::widgets::ToastTone::Error,
+                  ok ? 2500 : 4000);
+            if (ok) {
+                scanning_ = true;
+                client_.wifi_scan();  // refresh "connected"/"saved" marks
+            }
+        }
+        if (mode_ == Mode::Home) {
+            refresh_home();
         }
     } else if (type == "log") {
         toast(ev["msg"].str(), view::widgets::ToastTone::Default, 1800);
@@ -726,6 +1033,8 @@ bool LsendScreen::handle_key(uint32_t key, bool long_pressed) {
             return files_key(key);
         case Mode::Text:
             return text_key(key);
+        case Mode::Password:
+            return password_key(key);
     }
     return false;
 }
@@ -738,12 +1047,28 @@ void LsendScreen::handle_release(uint32_t key) {
 }
 
 bool LsendScreen::home_key(uint32_t key, bool) {
-    const auto& devices = client_.devices();
-    const int count = static_cast<int>(devices.size());
+    if (key == '1' || key == '2' || key == '3') {
+        set_tab(static_cast<Tab>(key - '1'));
+        return true;
+    }
+    if (is_tab_key(key)) {
+        set_tab(static_cast<Tab>((static_cast<int>(tab_) + 1) % 3));
+        return true;
+    }
     if (key == LV_KEY_ESC) {
         exit_armed_ = true;
         toast_->show_persistent_highlighted("Hold ", "ESC", " to exit", view::widgets::ToastTone::Warning);
-    } else if (key == 'q' || key == 'Q') {
+        return true;
+    }
+    if (tab_ == Tab::Network) {
+        return network_key(key);
+    }
+    if (tab_ == Tab::SaveTo) {
+        return save_key(key);
+    }
+    const auto& devices = client_.devices();
+    const int count = static_cast<int>(devices.size());
+    if (key == 'q' || key == 'Q') {
         view_model().request_quit();
     } else if (is_up(key) && count) {
         device_sel_ = (device_sel_ + count - 1) % count;
@@ -763,6 +1088,114 @@ bool LsendScreen::home_key(uint32_t key, bool) {
     } else if ((is_enter(key) || key == 't' || key == 'T') && count) {
         target_ = devices[static_cast<size_t>(device_sel_)];
         set_mode((key == 't' || key == 'T') ? Mode::Text : Mode::Files);
+    } else {
+        return false;
+    }
+    return true;
+}
+
+bool LsendScreen::network_key(uint32_t key) {
+    const int count = static_cast<int>(networks_.size());
+    if (is_up(key) && count) {
+        net_sel_ = (net_sel_ + count - 1) % count;
+        select_row(net_rows_, net_sel_);
+    } else if (is_down(key) && count) {
+        net_sel_ = (net_sel_ + 1) % count;
+        select_row(net_rows_, net_sel_);
+    } else if (key == 'r' || key == 'R') {
+        scanning_ = true;
+        client_.wifi_scan();
+        client_.net_status();
+        toast("Scanning for Wi-Fi...", view::widgets::ToastTone::Default, 1500);
+        refresh_network();
+    } else if (key == 'h' || key == 'H') {
+        if (net_busy_) {
+            return true;
+        }
+        const bool turn_on = net_state_ != "hotspot";
+        net_busy_ = true;
+        client_.hotspot(turn_on);
+        toast(turn_on ? "Starting hotspot (Wi-Fi disconnects)..." : "Stopping hotspot...",
+              view::widgets::ToastTone::Default, 2500);
+        refresh_home();
+    } else if (is_enter(key) && count && !net_busy_) {
+        connect_selected_network();
+    } else {
+        return false;
+    }
+    return true;
+}
+
+void LsendScreen::connect_selected_network() {
+    const auto& n = networks_[static_cast<size_t>(net_sel_)];
+    if (n.in_use) {
+        toast("Already connected to " + n.ssid, view::widgets::ToastTone::Default, 2000);
+        return;
+    }
+    if (n.secure && !n.saved) {
+        open_password(n.ssid);
+        return;
+    }
+    net_busy_ = true;
+    client_.wifi_connect(n.ssid);
+    toast("Connecting to " + n.ssid + "...", view::widgets::ToastTone::Default, 3000);
+    refresh_home();
+}
+
+void LsendScreen::open_password(const std::string& ssid) {
+    password_ssid_ = ssid;
+    set_mode(Mode::Password);
+}
+
+bool LsendScreen::password_key(uint32_t key) {
+    if (key == LV_KEY_ESC) {
+        set_mode(Mode::Home);
+    } else if (key == LV_KEY_ENTER) {
+        const std::string pw = lv_textarea_get_text(textarea_);
+        if (pw.size() < 8) {
+            toast("Wi-Fi passwords are at least 8 characters", view::widgets::ToastTone::Warning, 2500);
+            return true;
+        }
+        net_busy_ = true;
+        client_.wifi_connect(password_ssid_, pw);
+        lv_textarea_set_text(textarea_, "");
+        set_mode(Mode::Home);
+        toast("Connecting to " + password_ssid_ + "...", view::widgets::ToastTone::Default, 3000);
+    } else {
+        return text_key(key);  // shared editing keys
+    }
+    return true;
+}
+
+bool LsendScreen::save_key(uint32_t key) {
+    const int count = static_cast<int>(save_rows_.size());
+    if (is_up(key) && count) {
+        save_sel_ = (save_sel_ + count - 1) % count;
+        select_row(save_rows_, save_sel_);
+    } else if (is_down(key) && count) {
+        save_sel_ = (save_sel_ + 1) % count;
+        select_row(save_rows_, save_sel_);
+    } else if (is_back(key)) {
+        if (save_cwd_.has_parent_path() && save_cwd_ != save_cwd_.root_path()) {
+            const std::string child = save_cwd_.filename().string();
+            load_save_dir(save_cwd_.parent_path(), child);
+        }
+    } else if ((is_enter(key) && save_sel_ == 0) || key == 's' || key == 'S') {
+        client_.set_download_dir(save_cwd_.string());
+        std::string name = save_cwd_.filename().string();
+        toast("Saving to " + (name.empty() ? save_cwd_.string() : name), view::widgets::ToastTone::Success, 2200);
+    } else if (is_enter(key) && save_sel_ > 0) {
+        load_save_dir(save_cwd_ / save_entries_[static_cast<size_t>(save_sel_ - 1)].name);
+    } else if (key == 'd' || key == 'D') {
+        client_.set_download_dir("");
+        const std::string& def = client_.default_download_dir();
+        if (!def.empty()) {
+            load_save_dir(def);
+        }
+        toast("Back to the default LocalSend folder", view::widgets::ToastTone::Default, 2200);
+    } else if (key == 'h' || key == 'H') {
+        show_hidden_ = !show_hidden_;
+        load_save_dir(save_cwd_);
     } else {
         return false;
     }

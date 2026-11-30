@@ -1,11 +1,11 @@
 {
   "app_name": "LocalSend",
   "package_name": "lsend_app",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Send and receive files with the official LocalSend apps",
   "store": {
     "summary": "AirDrop-style file sharing with the LocalSend apps on your phone and PC",
-    "description": "Send files, folders and text between your CardputerZero and any device running LocalSend (Android, iOS, Windows, macOS, Linux) over your local Wi-Fi. No cloud, no account. Incoming transfers pop up for approval, or turn on Quick Save to accept automatically. Uses the open LocalSend v2.1 protocol with HTTPS.",
+    "description": "Send files, folders and text between your CardputerZero and any device running LocalSend (Android, iOS, Windows, macOS, Linux) over your local Wi-Fi. No cloud, no account. Incoming transfers pop up for approval, or turn on Quick Save to accept automatically. Join Wi-Fi or start a hotspot from inside the app, and pick which folder incoming files are saved to. Uses the open LocalSend v2.1 protocol with HTTPS.",
     "categories": [
       "System Tools",
       "Radio & Comms"

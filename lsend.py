@@ -156,7 +156,9 @@ class Identity:
 class Core:
     def __init__(self, ident, download_dir, pin=None, auto_accept=False):
         self.ident = ident
-        self.download_dir = os.path.abspath(os.path.expanduser(download_dir))
+        self.download_dir = os.path.realpath(os.path.expanduser(download_dir))
+        self.default_download_dir = self.download_dir
+        self.mcast_reset = False
         self.pin = pin
         self.auto_accept = auto_accept
         self.devices = {}          # fingerprint -> device dict
@@ -330,7 +332,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if not core.ask(req):
                 return self._reject(403, "Rejected")
             sid = uuid.uuid4().hex
-            sess = {"id": sid, "ip": ip, "alias": alias, "files": {}, "touched": time.time()}
+            sess = {"id": sid, "ip": ip, "alias": alias, "files": {}, "touched": time.time(),
+                    "dir": core.download_dir}
             tokens = {}
             for fid, meta in files.items():
                 tok = uuid.uuid4().hex
@@ -349,8 +352,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return self._reject(403, "Invalid token")
             meta = f["meta"]
             name = meta.get("fileName") or "file"
-            dest = os.path.realpath(os.path.join(core.download_dir, safe_relpath(name)))
-            if not dest.startswith(core.download_dir + os.sep):
+            base = s.get("dir") or core.download_dir
+            dest = os.path.realpath(os.path.join(base, safe_relpath(name)))
+            if not dest.startswith(base.rstrip(os.sep) + os.sep):
                 return self._reject(403, "Bad file name")
             os.makedirs(os.path.dirname(dest), exist_ok=True)
             dest = unique_path(dest)
@@ -378,7 +382,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             core.emit("progress", ("Recv " + os.path.basename(name), got, total))
             if all(x["done"] for x in s["files"].values()):
                 core.session = None
-                core.emit("progress_end", (True, f"Saved {len(s['files'])} file(s) to {core.download_dir}"))
+                core.emit("progress_end", (True, f"Saved {len(s['files'])} file(s) to {s.get('dir') or core.download_dir}"))
             return self._send(200)
 
         if p == API + "/cancel":
@@ -512,6 +516,9 @@ def multicast_listener(core):
             time.sleep(3)  # Wi-Fi not up yet; retry
             continue
         while core.running:
+            if core.mcast_reset:
+                core.mcast_reset = False
+                break  # network changed: recreate socket and rejoin the group
             try:
                 data, addr = s.recvfrom(65535)
             except socket.timeout:
@@ -1052,6 +1059,187 @@ def cmd_scan(args):
         print("No devices found")
 
 
+
+# --------------------------------------------------------------------------- Wi-Fi / hotspot (NetworkManager)
+
+def _nm_split(line):
+    """Split one line of `nmcli -t` output (':' separated, backslash-escaped)."""
+    out, cur, esc = [], "", False
+    for ch in line:
+        if esc:
+            cur += ch
+            esc = False
+        elif ch == "\\":
+            esc = True
+        elif ch == ":":
+            out.append(cur)
+            cur = ""
+        else:
+            cur += ch
+    out.append(cur)
+    return out
+
+
+class Net:
+    """Thin wrapper over nmcli. Every method returns plain data or raises NetError."""
+
+    def __init__(self):
+        self.nmcli = os.environ.get("LSEND_NMCLI", "nmcli")
+        self.use_sudo = False
+        self.hotspot_file = os.path.join(CONF_DIR, "hotspot.json")
+
+    def available(self):
+        try:
+            subprocess.run([self.nmcli, "--version"], capture_output=True, timeout=5)
+            return True
+        except (OSError, subprocess.TimeoutExpired):
+            return False
+
+    def run(self, *args, timeout=40, check=True):
+        cmd = ([ "sudo", "-n"] if self.use_sudo else []) + [self.nmcli] + list(args)
+        try:
+            r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+        except FileNotFoundError:
+            raise NetError("NetworkManager (nmcli) not found")
+        except subprocess.TimeoutExpired:
+            raise NetError("Timed out")
+        err = (r.stderr or r.stdout or "").strip()
+        if r.returncode != 0 and "not authorized" in err.lower() and not self.use_sudo:
+            self.use_sudo = True  # fall back to passwordless sudo if available
+            try:
+                return self.run(*args, timeout=timeout, check=check)
+            except NetError:
+                self.use_sudo = False
+                raise NetError("Not allowed to change Wi-Fi. Run: sudo usermod -aG netdev $USER, then reboot")
+        if check and r.returncode != 0:
+            raise NetError(err.replace("Error: ", "").splitlines()[-1] if err else f"nmcli failed ({r.returncode})")
+        return r.stdout
+
+    def wifi_device(self):
+        for line in self.run("-t", "-f", "DEVICE,TYPE,STATE,CONNECTION", "device").splitlines():
+            f = _nm_split(line)
+            if len(f) >= 4 and f[1] == "wifi":
+                return {"device": f[0], "state": f[2], "connection": f[3]}
+        return None
+
+    def conn_field(self, name, field, secrets=False):
+        args = (["-s"] if secrets else []) + ["-g", field, "connection", "show", name]
+        try:
+            return self.run(*args, timeout=10).strip()
+        except NetError:
+            return ""
+
+    def hotspot_creds(self):
+        try:
+            with open(self.hotspot_file) as f:
+                d = json.load(f)
+            if d.get("ssid") and len(d.get("password", "")) >= 8:
+                return d
+        except (OSError, ValueError):
+            pass
+        alphabet = "abcdefghjkmnpqrstuvwxyz23456789"
+        rnd = os.urandom(12)
+        d = {"ssid": "CardputerZero-" + uuid.uuid4().hex[:4].upper(),
+             "password": "".join(alphabet[b % len(alphabet)] for b in rnd[:10])}
+        os.makedirs(CONF_DIR, exist_ok=True)
+        with open(self.hotspot_file, "w") as f:
+            json.dump(d, f)
+        os.chmod(self.hotspot_file, 0o600)
+        return d
+
+    def status(self):
+        if not self.available():
+            return {"state": "unavailable", "error": "NetworkManager (nmcli) not found"}
+        dev = self.wifi_device()
+        if not dev:
+            return {"state": "unavailable", "error": "No Wi-Fi adapter"}
+        st = {"state": "offline", "device": dev["device"], "ip": local_ip()}
+        if dev["state"].startswith("connected") and dev["connection"] not in ("", "--"):
+            name = dev["connection"]
+            mode = self.conn_field(name, "802-11-wireless.mode")
+            ssid = self.conn_field(name, "802-11-wireless.ssid") or name
+            if mode == "ap":
+                creds = self.hotspot_creds()
+                pw = self.conn_field(name, "802-11-wireless-security.psk", secrets=True)
+                st.update(state="hotspot", ssid=ssid, connection=name,
+                          password=pw or creds.get("password", ""))
+            else:
+                st.update(state="wifi", ssid=ssid, connection=name)
+        elif dev["state"].startswith("connecting"):
+            st["state"] = "connecting"
+        return st
+
+    def saved_ssids(self):
+        saved = {}
+        for line in self.run("-t", "-f", "NAME,TYPE", "connection", "show").splitlines():
+            f = _nm_split(line)
+            if len(f) >= 2 and f[1] in ("802-11-wireless", "wifi"):
+                ssid = self.conn_field(f[0], "802-11-wireless.ssid") or f[0]
+                if self.conn_field(f[0], "802-11-wireless.mode") != "ap":
+                    saved[ssid] = f[0]
+        return saved
+
+    def scan(self):
+        try:
+            out = self.run("-t", "-f", "IN-USE,SSID,SIGNAL,SECURITY", "device", "wifi", "list",
+                           "--rescan", "yes", timeout=30)
+        except NetError:
+            out = self.run("-t", "-f", "IN-USE,SSID,SIGNAL,SECURITY", "device", "wifi", "list",
+                           "--rescan", "no", timeout=15)
+        saved = self.saved_ssids()
+        best = {}
+        for line in out.splitlines():
+            f = _nm_split(line)
+            if len(f) < 4 or not f[1]:
+                continue
+            try:
+                sig = int(f[2])
+            except ValueError:
+                sig = 0
+            net = {"ssid": f[1], "signal": sig, "secure": f[3] not in ("", "--"),
+                   "in_use": f[0].strip() == "*", "saved": f[1] in saved}
+            old = best.get(net["ssid"])
+            if not old or net["in_use"] or (sig > old["signal"] and not old["in_use"]):
+                best[net["ssid"]] = net
+        return sorted(best.values(), key=lambda n: (not n["in_use"], -n["signal"]))
+
+    def connect(self, ssid, password=None):
+        saved = self.saved_ssids()
+        if ssid in saved and not password:
+            self.run("connection", "up", "id", saved[ssid], timeout=60)
+            return
+        args = ["device", "wifi", "connect", ssid]
+        if password:
+            args += ["password", password]
+        try:
+            self.run(*args, timeout=60)
+        except NetError as e:
+            m = str(e).lower()
+            if "secrets were required" in m or "no secrets" in m or "password" in m or "802-1x" in m:
+                raise NetError("Wrong or missing password", need_password=True)
+            raise
+
+    def hotspot(self, on):
+        if on:
+            c = self.hotspot_creds()
+            self.run("device", "wifi", "hotspot", "con-name", "lsend-hotspot",
+                     "ssid", c["ssid"], "password", c["password"], timeout=60)
+        else:
+            st = self.status()
+            if st.get("state") == "hotspot":
+                self.run("connection", "down", st["connection"], timeout=30)
+            # bring Wi-Fi back on a saved network if one is in range
+            try:
+                self.run("device", "connect", st.get("device") or "wlan0", timeout=40, check=False)
+            except NetError:
+                pass
+
+
+class NetError(Exception):
+    def __init__(self, msg, need_password=False):
+        super().__init__(msg)
+        self.need_password = need_password
+
 # --------------------------------------------------------------------------- daemon / GUI control
 #
 # `lsend daemon` runs in the background and exposes a Unix socket that the
@@ -1060,12 +1248,21 @@ def cmd_scan(args):
 #   GUI -> daemon: {"cmd":"state"} {"cmd":"scan"} {"cmd":"answer","id":N,"accept":true}
 #                  {"cmd":"send","to":"<fingerprint>","paths":["/abs/file"]}
 #                  {"cmd":"send","to":"<fingerprint>","text":"hello"}
-#                  {"cmd":"set","auto_accept":true} {"cmd":"shutdown"}
+#                  {"cmd":"set","auto_accept":true}
+#                  {"cmd":"set","download_dir":"/abs/dir"}   (null = back to default)
+#                  {"cmd":"net_status"} {"cmd":"wifi_scan"} {"cmd":"hotspot","on":true}
+#                  {"cmd":"wifi_connect","ssid":"Home","password":"..."} {"cmd":"shutdown"}
 #   daemon -> GUI: {"type":"state",...} {"type":"devices","devices":[...]}
 #                  {"type":"incoming","id":N,"alias":..,"files":[{"name","size"}],"timeout":S}
 #                  {"type":"incoming_done","id":N} {"type":"text","alias":..,"text":..}
 #                  {"type":"progress","label":..,"done":N,"total":N}
 #                  {"type":"progress_end","ok":bool,"msg":..} {"type":"log","msg":..}
+#                  {"type":"net","state":"wifi|hotspot|connecting|offline|unavailable",
+#                   "ssid":..,"ip":..,"password":.. (hotspot only)}
+#                  {"type":"wifi_list","networks":[{"ssid","signal","secure","in_use","saved"}]}
+#                  {"type":"net_result","ok":bool,"msg":..,"need_password":bool,"ssid":..}
+#
+# The save folder resets to the default whenever the last GUI client disconnects.
 
 def default_socket():
     return os.path.join(CONF_DIR, "ctl.sock")
@@ -1084,12 +1281,16 @@ class Control:
         self.lock = threading.Lock()
         self.pending = {}
         self.sending = False
+        self.net = Net()
+        self.net_state = {}
+        self.net_busy = False
 
     def state(self):
         c = self.core
         return {"type": "state", "alias": c.ident.alias, "ip": local_ip(),
                 "port": c.ident.port, "protocol": c.ident.protocol,
-                "download_dir": c.download_dir, "auto_accept": c.auto_accept,
+                "download_dir": c.download_dir, "default_download_dir": c.default_download_dir,
+                "auto_accept": c.auto_accept,
                 "busy": self.sending,
                 "devices": [public_dev(d) for d in c.device_list()]}
 
@@ -1154,7 +1355,10 @@ class Control:
             with self.lock:
                 if conn in self.clients:
                     self.clients.remove(conn)
+                last = not self.clients
             conn.close()
+            if last and self.core.download_dir != self.core.default_download_dir:
+                self.core.download_dir = self.core.default_download_dir  # reset when app closes
 
     def _handle(self, conn, msg):
         cmd = msg.get("cmd")
@@ -1173,7 +1377,28 @@ class Control:
         elif cmd == "set":
             if "auto_accept" in msg:
                 core.auto_accept = bool(msg["auto_accept"])
+            if "download_dir" in msg:
+                d = msg["download_dir"]
+                if not d:
+                    core.download_dir = core.default_download_dir
+                    os.makedirs(core.download_dir, exist_ok=True)
+                else:
+                    d = os.path.realpath(os.path.expanduser(str(d)))
+                    if os.path.isdir(d) and os.access(d, os.W_OK | os.X_OK):
+                        core.download_dir = d
+                    else:
+                        self.broadcast({"type": "log", "msg": "Can't save there (no write access)"})
             self.broadcast(self.state())
+        elif cmd == "net_status":
+            threading.Thread(target=self._net_refresh, args=(True,), daemon=True).start()
+        elif cmd == "wifi_scan":
+            threading.Thread(target=self._wifi_scan, daemon=True).start()
+        elif cmd in ("wifi_connect", "hotspot"):
+            if self.net_busy:
+                self.broadcast({"type": "net_result", "ok": False, "msg": "Busy, try again"})
+                return
+            self.net_busy = True
+            threading.Thread(target=self._net_action, args=(msg,), daemon=True).start()
         elif cmd == "send":
             dev = next((d for d in core.device_list() if d["fingerprint"] == msg.get("to")), None)
             if not dev:
@@ -1195,6 +1420,56 @@ class Control:
                 threading.Thread(target=work, daemon=True).start()
         elif cmd == "shutdown":
             os._exit(0)
+
+    # ---- network helpers (run in worker threads)
+    def _net_refresh(self, force=False):
+        try:
+            st = self.net.status()
+        except NetError as e:
+            st = {"state": "unavailable", "error": str(e)}
+        except Exception as e:  # never kill the daemon over a status check
+            st = {"state": "unavailable", "error": str(e)}
+        changed = st != self.net_state
+        was_up = self.net_state.get("state") in ("wifi", "hotspot")
+        self.net_state = st
+        if changed or force:
+            self.broadcast(dict(st, type="net"))
+        if changed:
+            self.broadcast(self.state())  # IP may have changed
+            if st.get("state") in ("wifi", "hotspot") and (not was_up or changed):
+                self.core.mcast_reset = True
+                threading.Timer(2.0, lambda: discover(self.core)).start()
+
+    def _wifi_scan(self):
+        try:
+            nets = self.net.scan()
+            self.broadcast({"type": "wifi_list", "networks": nets})
+        except NetError as e:
+            self.broadcast({"type": "wifi_list", "networks": [], "error": str(e)})
+
+    def _net_action(self, msg):
+        try:
+            if msg["cmd"] == "hotspot":
+                on = bool(msg.get("on"))
+                self.net.hotspot(on)
+                res = {"ok": True, "msg": "Hotspot on" if on else "Hotspot off"}
+            else:
+                ssid = str(msg.get("ssid") or "")
+                self.net.connect(ssid, msg.get("password") or None)
+                res = {"ok": True, "msg": f"Connected to {ssid}"}
+        except NetError as e:
+            res = {"ok": False, "msg": str(e), "need_password": e.need_password,
+                   "ssid": msg.get("ssid")}
+        except Exception as e:
+            res = {"ok": False, "msg": str(e)}
+        self.net_busy = False
+        self.broadcast(dict(res, type="net_result"))
+        self._net_refresh(True)
+
+    def net_monitor(self):
+        while True:
+            self._net_refresh()
+            time.sleep(5)
 
     def _dispatch(self):
         core = self.core
@@ -1227,6 +1502,7 @@ def cmd_daemon(args):
     core = make_core(args, auto_accept=args.yes)
     ctl = Control(core, path)
     ctl.start()
+    threading.Thread(target=ctl.net_monitor, daemon=True).start()
     print(f"lsend daemon: {core.ident.alias} {local_ip()}:{core.ident.port} "
           f"({core.ident.protocol}) control={path}", flush=True)
     discover(core)

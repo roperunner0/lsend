@@ -51,6 +51,7 @@ public:
     const std::string& alias() const { return alias_; }
     const std::string& ip() const { return ip_; }
     const std::string& download_dir() const { return download_dir_; }
+    const std::string& default_download_dir() const { return default_download_dir_; }
     bool auto_accept() const { return auto_accept_; }
 
     void request_state();
@@ -59,6 +60,13 @@ public:
     void send_text(const std::string& fingerprint, const std::string& text);
     void answer(int id, bool accept);
     void set_auto_accept(bool enabled);
+    void set_download_dir(const std::string& dir);  // empty -> back to default
+
+    // Wi-Fi / hotspot (answers arrive as "net", "wifi_list" and "net_result" events)
+    void net_status();
+    void wifi_scan();
+    void wifi_connect(const std::string& ssid, const std::string& password = {});
+    void hotspot(bool on);
 
     // Feed a protocol line directly (used by tests / UI previews).
     void inject_line(const std::string& line);
@@ -84,6 +92,7 @@ private:
     std::string alias_;
     std::string ip_;
     std::string download_dir_;
+    std::string default_download_dir_;
     bool auto_accept_{false};
 };
 
