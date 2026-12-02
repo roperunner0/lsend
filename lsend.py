@@ -1263,6 +1263,9 @@ class NetError(Exception):
 #                  {"type":"net_result","ok":bool,"msg":..,"need_password":bool,"ssid":..}
 #
 # The save folder resets to the default whenever the last GUI client disconnects.
+# The daemon exits once the last GUI client is gone, unless quick save is on:
+# then it stays to receive in the background until quick save is turned off
+# and the app is closed again.
 
 def default_socket():
     return os.path.join(CONF_DIR, "ctl.sock")
@@ -1284,6 +1287,7 @@ class Control:
         self.net = Net()
         self.net_state = {}
         self.net_busy = False
+        self.idle_timer = None
 
     def state(self):
         c = self.core
@@ -1359,6 +1363,38 @@ class Control:
             conn.close()
             if last and self.core.download_dir != self.core.default_download_dir:
                 self.core.download_dir = self.core.default_download_dir  # reset when app closes
+            if last:
+                self._arm_idle_exit()
+
+    # A short grace period lets the app reconnect without restarting the daemon.
+    IDLE_EXIT_S = 3.0
+
+    def _arm_idle_exit(self, delay=IDLE_EXIT_S):
+        if self.core.auto_accept:
+            return
+        with self.lock:
+            if self.idle_timer:
+                self.idle_timer.cancel()
+            self.idle_timer = threading.Timer(delay, self._idle_exit)
+            self.idle_timer.daemon = True
+            self.idle_timer.start()
+
+    def _idle_exit(self):
+        with self.lock:
+            if self.clients or self.core.auto_accept:
+                return
+        if self.sending or self.core.session_busy():
+            self._arm_idle_exit()  # let a running transfer finish first
+            return
+        self.core.log("App closed and quick save off: stopping")
+        self.quit()
+
+    def quit(self):
+        try:
+            os.unlink(self.path)
+        except OSError:
+            pass
+        os._exit(0)
 
     def _handle(self, conn, msg):
         cmd = msg.get("cmd")
@@ -1419,7 +1455,7 @@ class Control:
 
                 threading.Thread(target=work, daemon=True).start()
         elif cmd == "shutdown":
-            os._exit(0)
+            self.quit()
 
     # ---- network helpers (run in worker threads)
     def _net_refresh(self, force=False):
@@ -1502,6 +1538,7 @@ def cmd_daemon(args):
     core = make_core(args, auto_accept=args.yes)
     ctl = Control(core, path)
     ctl.start()
+    ctl._arm_idle_exit(30.0)  # spawned but the app never connected
     threading.Thread(target=ctl.net_monitor, daemon=True).start()
     print(f"lsend daemon: {core.ident.alias} {local_ip()}:{core.ident.port} "
           f"({core.ident.protocol}) control={path}", flush=True)

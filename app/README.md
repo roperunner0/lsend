@@ -43,9 +43,11 @@ uses NetworkManager. If you get "Not allowed to change Wi-Fi", run
 **Save to tab.** Pick where incoming files go. The choice lasts until you close the app, then
 resets to `~/Downloads/LocalSend`. The current folder is shown on the Devices tab.
 
-The app starts `lsend daemon` in the background on first launch. The daemon keeps running after
-you close the app, so the Zero stays visible to your phone. While the app is closed, incoming
-transfers are declined unless **Quick save** is on.
+The app starts `lsend daemon` in the background on first launch. When you close the app, the
+daemon stops a few seconds later, so nothing listens on the network. The exception is **Quick
+save**: with it on, the daemon keeps running after you close the app and saves incoming files
+on its own. To stop it, open the app, turn Quick save off, and close the app again. Quick save
+is off after a reboot.
 
 ## Keys
 
