@@ -14,9 +14,11 @@ which handles the LocalSend v2.1 protocol.
 
 ## Install on the Zero
 
-1. Get the `.deb`: open the repo's **Actions** tab, pick the latest
-   **Build CardputerZero app (.deb)** run, and download the `LocalSend-CardputerZero-deb` artifact
-   (a zip containing the `.deb`).
+1. Get the `.deb` from the repo's **Releases** page, or install it straight from
+   GitHub with czhub. Publishing a release builds the `.deb` and attaches it
+   automatically. Between releases, the latest build is under **Actions**: pick the
+   newest **Build CardputerZero app (.deb)** run and download the
+   `LocalSend-CardputerZero-deb` artifact (a zip containing the `.deb`).
 2. Copy it to the Zero and install it:
    ```sh
    scp LocalSend_*_arm64.deb <user>@<zero-ip>:~
